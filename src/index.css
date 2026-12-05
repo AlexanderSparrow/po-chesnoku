@@ -1,0 +1,59 @@
+@import "tailwindcss";
+
+:root {
+  --bg-app: #f7f5f0;
+  --bg-card: #ffffff;
+  --bg-subtle: #efece4;
+  --text-main: #18181b;
+  --text-muted: #6b6b76;
+  --accent: #e85d2a;
+  --accent-soft: #fff0ea;
+  --border-subtle: rgba(24, 24, 27, 0.08);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+html.dark {
+  --bg-app: #121215;
+  --bg-card: #1c1c21;
+  --bg-subtle: #26262d;
+  --text-main: #f4f4f5;
+  --text-muted: #9ca3af;
+  --accent: #ff6e3b;
+  --accent-soft: rgba(255, 110, 59, 0.14);
+  --border-subtle: rgba(255, 255, 255, 0.09);
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg-app);
+  color: var(--text-main);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: fadeSlideUp 0.2s ease-out both;
+}
