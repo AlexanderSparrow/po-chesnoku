@@ -1,11 +1,14 @@
 import { useRef, useState } from "react";
 import {
+  AlertTriangle,
   Camera,
   Check,
+  CheckCircle2,
   ClipboardPaste,
   Loader2,
   Pencil,
   Plus,
+  RotateCw,
   Scissors,
   Sparkles,
   Trash2,
@@ -14,16 +17,17 @@ import {
 import type { Participant, ReceiptItem } from "../types";
 import {
   DEMO_RECEIPT_ITEMS,
+  DEMO_RECEIPT_TOTAL,
   formatMoney,
   getParticipantBadge,
   getParticipantLabel,
-  parseReceiptText,
+  parseReceiptDetailed,
   roundMoney,
 } from "../lib/splitMath";
 import {
-  compressImageToBase64,
   parseReceiptLocally,
   parseReceiptWithGemini,
+  prepareReceiptImage,
   type OcrMode,
 } from "../lib/receiptOcr";
 import { triggerHaptic } from "../lib/messenger";
@@ -32,12 +36,15 @@ interface ReceiptStepProps {
   participants: Participant[];
   items: ReceiptItem[];
   tipPercent: number;
+  expectedTotal: number | null;
+  merchantName: string | null;
   ocrMode: OcrMode;
   geminiConfiguredOnServer: boolean;
   userApiKey: string;
   geminiModel: string;
   onSetItems: (items: ReceiptItem[]) => void;
   onSetTipPercent: (tip: number) => void;
+  onSetReceiptMeta: (meta: { expectedTotal: number | null; merchantName: string | null }) => void;
   onGoSummary: () => void;
   onOpenSettings: () => void;
 }
@@ -48,12 +55,15 @@ export function ReceiptStep({
   participants,
   items,
   tipPercent,
+  expectedTotal,
+  merchantName,
   ocrMode,
   geminiConfiguredOnServer,
   userApiKey,
   geminiModel,
   onSetItems,
   onSetTipPercent,
+  onSetReceiptMeta,
   onGoSummary,
   onOpenSettings,
 }: ReceiptStepProps) {
@@ -64,7 +74,6 @@ export function ReceiptStep({
   const [scanStatus, setScanStatus] = useState<string>("");
   const [scanError, setScanError] = useState<string | null>(null);
   const [receiptPreview, setReceiptPreview] = useState<string | null>(null);
-  const [merchantName, setMerchantName] = useState<string | null>(null);
 
   // Режим вставки текста / ручного добавления
   const [showPasteBox, setShowPasteBox] = useState(false);
@@ -90,13 +99,13 @@ export function ReceiptStep({
       pendingTargetCount: null,
     }));
 
-  const handleFilePicked = async (file: File) => {
+  const runScanOnSource = async (source: File | string, rotateDeg = 0) => {
     setScanError(null);
     setIsScanning(true);
-    setScanStatus("Сжимаем фото чека…");
+    setScanStatus(rotateDeg ? "Поворачиваем фото…" : "Сжимаем фото чека…");
 
     try {
-      const { base64, mimeType, previewUrl } = await compressImageToBase64(file);
+      const { base64, mimeType, previewUrl } = await prepareReceiptImage(source, rotateDeg);
       setReceiptPreview(previewUrl);
 
       const shouldTryGemini =
@@ -114,7 +123,10 @@ export function ReceiptStep({
           if (res.items.length === 0) {
             throw new Error("Не удалось найти товарные строки на чеке");
           }
-          setMerchantName(res.merchant ?? null);
+          onSetReceiptMeta({
+            merchantName: res.merchant ?? null,
+            expectedTotal: res.receiptTotal ?? null,
+          });
           onSetItems(makeItemsFromDraft(res.items));
           triggerHaptic("medium");
           return;
@@ -133,9 +145,13 @@ export function ReceiptStep({
 
       if (localRes.items.length === 0) {
         throw new Error(
-          "Локальный OCR не смог чётко выделить позиции. Попробуй более ровное фото, вставь текст чека или включи Gemini AI в настройках.",
+          "Локальный OCR не смог чётко выделить позиции. Попробуй повернуть фото на 90°, вставь текст чека или включи Gemini AI в настройках.",
         );
       }
+      onSetReceiptMeta({
+        merchantName: null,
+        expectedTotal: localRes.receiptTotal ?? null,
+      });
       onSetItems(makeItemsFromDraft(localRes.items));
       triggerHaptic("medium");
     } catch (err) {
@@ -146,21 +162,35 @@ export function ReceiptStep({
     }
   };
 
+  const handleFilePicked = (file: File) => runScanOnSource(file, 0);
+
+  const handleRotatePreview = () => {
+    if (!receiptPreview || isScanning) return;
+    triggerHaptic("light");
+    void runScanOnSource(receiptPreview, 90);
+  };
+
   const loadDemoReceipt = () => {
     triggerHaptic("light");
     setScanError(null);
-    setMerchantName("Бар «Хмель и Солод» (демо)");
+    onSetReceiptMeta({
+      merchantName: "Бар «Хмель и Солод» (демо)",
+      expectedTotal: DEMO_RECEIPT_TOTAL,
+    });
     onSetItems(makeItemsFromDraft(DEMO_RECEIPT_ITEMS));
   };
 
   const handleParsePasted = () => {
-    const parsed = parseReceiptText(pasteText);
-    if (parsed.length === 0) {
+    const parsed = parseReceiptDetailed(pasteText);
+    if (parsed.items.length === 0) {
       setScanError("В тексте не найдено строк формата «Название 350.00».");
       return;
     }
     setScanError(null);
-    onSetItems([...items, ...makeItemsFromDraft(parsed)]);
+    if (parsed.receiptTotal !== null && items.length === 0) {
+      onSetReceiptMeta({ merchantName, expectedTotal: parsed.receiptTotal });
+    }
+    onSetItems([...items, ...makeItemsFromDraft(parsed.items)]);
     setPasteText("");
     setShowPasteBox(false);
     triggerHaptic("medium");
@@ -397,6 +427,16 @@ export function ReceiptStep({
                 Нажми на любую позицию ниже, чтобы разделить
               </p>
             </div>
+            <button
+              type="button"
+              disabled={isScanning}
+              onClick={handleRotatePreview}
+              title="Повернуть чек на 90° и распознать заново"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] font-semibold hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
+            >
+              <RotateCw className="h-3 w-3" />
+              <span>90°</span>
+            </button>
           </div>
         )}
 
@@ -464,6 +504,32 @@ export function ReceiptStep({
               {formatMoney(totalReceipt)}
             </span>
           </div>
+
+          {expectedTotal !== null && expectedTotal > 0 && (
+            <div
+              className={`flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium ${
+                Math.abs(totalReceipt - expectedTotal) < 0.02
+                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                  : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+              }`}
+            >
+              {Math.abs(totalReceipt - expectedTotal) < 0.02 ? (
+                <>
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>Сходится с итогом чека ({formatMoney(expectedTotal)})</span>
+                </>
+              ) : (
+                <>
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>
+                    Сумма позиций ({formatMoney(totalReceipt)}) отличается от итога чека (
+                    {formatMoney(expectedTotal)}) на{" "}
+                    {formatMoney(Math.abs(expectedTotal - totalReceipt))}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
 
           {items.map((item) => {
             const isExpanded = expandedId === item.id;

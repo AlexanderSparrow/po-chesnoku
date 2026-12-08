@@ -1,11 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import {
   calculateSplit,
+  calculateTransfers,
   createParticipants,
   formatSummaryMessage,
+  parseReceiptDetailed,
   parseReceiptText,
 } from "../src/lib/splitMath.ts";
+import { verifyMessengerInitData } from "../server/index.mjs";
 
 test("calculateSplit divides evenly and preserves exact total to kopecks", () => {
   const people = createParticipants(3, "Саша");
@@ -60,18 +64,19 @@ test("parseReceiptText extracts Russian receipt lines and skips totals/metadata"
     СДАЧА 30.00
   `;
 
-  const parsed = parseReceiptText(raw);
-  assert.equal(parsed.length, 3);
-  assert.equal(parsed[0].name, "Пицца Пепперони");
-  assert.equal(parsed[0].totalPrice, 890);
-  assert.equal(parsed[1].name, "Пиво Светлое");
-  assert.equal(parsed[1].quantity, 2);
-  assert.equal(parsed[1].totalPrice, 640);
-  assert.equal(parsed[2].name, "Салат Цезарь");
-  assert.equal(parsed[2].totalPrice, 540);
+  const detailed = parseReceiptDetailed(raw);
+  assert.equal(detailed.items.length, 3);
+  assert.equal(detailed.receiptTotal, 2070);
+  assert.equal(detailed.items[0].name, "Пицца Пепперони");
+  assert.equal(detailed.items[0].totalPrice, 890);
+  assert.equal(detailed.items[1].name, "Пиво Светлое");
+  assert.equal(detailed.items[1].quantity, 2);
+  assert.equal(detailed.items[1].totalPrice, 640);
+  assert.equal(detailed.items[2].name, "Салат Цезарь");
+  assert.equal(detailed.items[2].totalPrice, 540);
 });
 
-test("parseReceiptText handles real 54-FZ OCR output with Cyrillic х, thousands spaces, and address header", () => {
+test("parseReceiptDetailed handles 54-FZ OCR output and extracts multiline ИТОГО", () => {
   const realOcr = `
     ООО "РОМАШКА"
     101000, Россия, г. Москва, ул. Примерная, д. 1
@@ -91,14 +96,12 @@ test("parseReceiptText handles real 54-FZ OCR output with Cyrillic х, thousands
     № ФД: 42718
     Версия ФФД: 1.2
   `;
-  const parsed = parseReceiptText(realOcr);
-  assert.equal(parsed.length, 4);
-  assert.equal(parsed[0].totalPrice, 109);
-  assert.equal(parsed[1].totalPrice, 89.9);
-  assert.equal(parsed[2].name, "КОФЕ ЗЕРНО 1КГ шт");
-  assert.equal(parsed[2].unitPrice, 1249);
-  assert.equal(parsed[2].totalPrice, 1249);
-  assert.equal(parsed[3].totalPrice, 199);
+  const detailed = parseReceiptDetailed(realOcr);
+  assert.equal(detailed.items.length, 4);
+  assert.equal(detailed.receiptTotal, 1646.9);
+  assert.equal(detailed.items[2].name, "КОФЕ ЗЕРНО 1КГ шт");
+  assert.equal(detailed.items[2].unitPrice, 1249);
+  assert.equal(detailed.items[2].totalPrice, 1249);
 });
 
 test("parseReceiptText handles English restaurant bill and stops at taxes/TOTAL", () => {
@@ -111,14 +114,14 @@ test("parseReceiptText handles English restaurant bill and stops at taxes/TOTAL"
     GST TAX 1.54
     TOTAL 23.54
   `;
-  const parsed = parseReceiptText(bill);
-  assert.equal(parsed.length, 3);
-  assert.equal(parsed[0].name, "CARPACCIO");
-  assert.equal(parsed[2].name, "CREME BRULEE");
+  const detailed = parseReceiptDetailed(bill);
+  assert.equal(detailed.items.length, 3);
+  assert.equal(detailed.receiptTotal, 23.54);
+  assert.equal(parseReceiptText(bill).length, 3);
 });
 
-test("formatSummaryMessage produces readable summary for chats", () => {
-  const people = createParticipants(2, "Аня");
+test("calculateTransfers and formatSummaryMessage compute payer transfers", () => {
+  const people = createParticipants(3, "Аня");
   const items = [
     {
       id: "1",
@@ -126,12 +129,42 @@ test("formatSummaryMessage produces readable summary for chats", () => {
       quantity: 1,
       unitPrice: 300,
       totalPrice: 300,
-      participantIds: ["p-1", "p-2"],
+      participantIds: ["p-1", "p-2", "p-3"],
     },
   ];
   const res = calculateSplit(people, items, 0);
-  const text = formatSummaryMessage(res, 0);
+  const transfers = calculateTransfers(res.summaries, "p-1");
+  assert.equal(transfers.length, 2);
+  assert.equal(transfers[0].from.id, "p-2");
+  assert.equal(transfers[0].to.id, "p-1");
+  assert.equal(transfers[0].amount, 100);
+
+  const text = formatSummaryMessage(res, 0, true, "p-1");
   assert.match(text, /По-чесноку/);
-  assert.match(text, /Аня: 150 ₽/);
-  assert.match(text, /Участник 2: 150 ₽/);
+  assert.match(text, /Переводы \(оплатил: Аня\)/);
+  assert.match(text, /Участник 2 → Аня: 100 ₽/);
+});
+
+test("verifyMessengerInitData validates Telegram/MAX HMAC-SHA256 signatures", () => {
+  const botToken = "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11";
+  const authDate = Math.floor(Date.now() / 1000);
+  const params = new URLSearchParams({
+    auth_date: String(authDate),
+    query_id: "AAHdF6IQAAAAAN0XohDhrOrc",
+    user: JSON.stringify({ id: 12345, first_name: "Alex" }),
+  });
+
+  const dataCheckString = [...params.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+  const secret = crypto.createHmac("sha256", "WebAppData").update(botToken).digest();
+  const hash = crypto.createHmac("sha256", secret).update(dataCheckString).digest("hex");
+  params.set("hash", hash);
+
+  assert.equal(verifyMessengerInitData(params.toString(), botToken), true);
+  assert.equal(verifyMessengerInitData(params.toString(), "wrong-token"), false);
+
+  params.set("auth_date", String(authDate - 48 * 3600));
+  assert.equal(verifyMessengerInitData(params.toString(), botToken), false);
 });

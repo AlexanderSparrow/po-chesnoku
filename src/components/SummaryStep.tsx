@@ -1,7 +1,17 @@
 import { useState } from "react";
-import { Check, ChevronDown, ChevronUp, Copy, RotateCcw, Send } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  CreditCard,
+  RotateCcw,
+  Send,
+} from "lucide-react";
 import type { SplitCalculationResult } from "../types";
 import {
+  calculateTransfers,
   formatMoney,
   formatSummaryMessage,
   getParticipantBadge,
@@ -12,6 +22,8 @@ import { shareSummaryText, triggerHaptic } from "../lib/messenger";
 interface SummaryStepProps {
   result: SplitCalculationResult;
   tipPercent: number;
+  paidById: string | null;
+  onSelectPayer: (id: string | null) => void;
   onEditReceipt: () => void;
   onResetAll: () => void;
 }
@@ -19,11 +31,15 @@ interface SummaryStepProps {
 export function SummaryStep({
   result,
   tipPercent,
+  paidById,
+  onSelectPayer,
   onEditReceipt,
   onResetAll,
 }: SummaryStepProps) {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+
+  const transfers = calculateTransfers(result.summaries, paidById);
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -31,7 +47,7 @@ export function SummaryStep({
 
   const handleCopy = async () => {
     triggerHaptic("medium");
-    const text = formatSummaryMessage(result, tipPercent, true);
+    const text = formatSummaryMessage(result, tipPercent, true, paidById);
     try {
       await navigator.clipboard.writeText(text);
       setCopyFeedback("Скопировано в буфер!");
@@ -44,7 +60,7 @@ export function SummaryStep({
 
   const handleShare = async () => {
     triggerHaptic("medium");
-    const text = formatSummaryMessage(result, tipPercent, true);
+    const text = formatSummaryMessage(result, tipPercent, true, paidById);
     const status = await shareSummaryText(text);
     if (status === "copied") {
       setCopyFeedback("Текст скопирован — вставь в чат!");
@@ -73,10 +89,87 @@ export function SummaryStep({
         </button>
       </section>
 
+      {/* Кто оплатил счёт */}
+      <section className="rounded-2xl bg-[var(--bg-card)] p-4 shadow-xs border border-[var(--border-subtle)] space-y-2.5">
+        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-muted)]">
+          <CreditCard className="h-3.5 w-3.5 text-[var(--accent)]" />
+          <span>Кто оплатил счёт? (для переводов)</span>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic("light");
+              onSelectPayer(null);
+            }}
+            className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+              paidById === null
+                ? "bg-[var(--accent)] text-white"
+                : "bg-[var(--bg-subtle)] text-[var(--text-main)]"
+            }`}
+          >
+            Не указывать
+          </button>
+
+          {result.summaries.map(({ participant: p }) => {
+            const active = paidById === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  triggerHaptic("light");
+                  onSelectPayer(active ? null : p.id);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                  active
+                    ? "text-white shadow-2xs"
+                    : "bg-[var(--bg-subtle)] text-[var(--text-main)]"
+                }`}
+                style={active ? { backgroundColor: p.color } : undefined}
+              >
+                <span
+                  className="flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold text-white"
+                  style={{ backgroundColor: active ? "rgba(255,255,255,0.25)" : p.color }}
+                >
+                  {getParticipantBadge(p)}
+                </span>
+                <span>{getParticipantLabel(p, true)}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {transfers.length > 0 && (
+          <div className="mt-2 rounded-xl bg-[var(--bg-app)] p-3 border border-[var(--border-subtle)] space-y-1.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+              Переводы
+            </div>
+            {transfers.map((tr) => (
+              <div
+                key={`${tr.from.id}-${tr.to.id}`}
+                className="flex items-center justify-between gap-2 text-xs"
+              >
+                <span className="flex items-center gap-1.5 font-medium">
+                  <span>{getParticipantLabel(tr.from, true)}</span>
+                  <ArrowRight className="h-3 w-3 text-[var(--text-muted)]" />
+                  <span>{getParticipantLabel(tr.to, true)}</span>
+                </span>
+                <span className="font-bold tabular-nums text-[var(--accent)]">
+                  {formatMoney(tr.amount)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* Карточки по каждому участнику */}
       <section className="space-y-2.5">
         {result.summaries.map((s) => {
           const isOpen = Boolean(expandedIds[s.participant.id]);
+          const isPayer = paidById === s.participant.id;
           return (
             <div
               key={s.participant.id}
@@ -95,8 +188,15 @@ export function SummaryStep({
                     {getParticipantBadge(s.participant)}
                   </div>
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold">
-                      {getParticipantLabel(s.participant)}
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-sm font-semibold">
+                        {getParticipantLabel(s.participant)}
+                      </span>
+                      {isPayer && (
+                        <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                          Платил
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-[var(--text-muted)]">
                       {s.items.length === 0

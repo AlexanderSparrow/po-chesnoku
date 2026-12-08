@@ -42,3 +42,9 @@ export interface SplitCalculationResult {
   tipTotal: number;
   grandTotal: number;
 }
+
+export interface SettlementTransfer {
+  from: Participant;
+  to: Participant;
+  amount: number;
+}

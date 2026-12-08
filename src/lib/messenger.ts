@@ -116,6 +116,14 @@ export function initMessengerBridge(onReady?: (snap: MessengerSnapshot) => void)
   };
 }
 
+export function getMessengerInitData(): { platform: PlatformKind; initData: string } | null {
+  const { platform, app } = getRawBridge();
+  if ((platform === "telegram" || platform === "max") && app?.initData) {
+    return { platform, initData: app.initData };
+  }
+  return null;
+}
+
 export function triggerHaptic(style: "light" | "medium" | "heavy" = "light"): void {
   const { app } = getRawBridge();
   try {

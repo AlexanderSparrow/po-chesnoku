@@ -10,12 +10,23 @@ import { SummaryStep } from "./components/SummaryStep";
 import { SettingsModal, type ThemePreference } from "./components/SettingsModal";
 
 const STORAGE_KEY = "po_chesnoku_settings_v1";
+const DRAFT_KEY = "po_chesnoku_draft_v1";
 
 interface SavedSettings {
   ocrMode: OcrMode;
   userApiKey: string;
   geminiModel: string;
   theme: ThemePreference;
+}
+
+interface SavedDraft {
+  step: AppStep;
+  participants: Participant[];
+  items: ReceiptItem[];
+  tipPercent: number;
+  paidById: string | null;
+  expectedTotal: number | null;
+  merchantName: string | null;
 }
 
 function loadSettings(): SavedSettings {
@@ -41,16 +52,58 @@ function loadSettings(): SavedSettings {
   };
 }
 
+function loadDraft(): SavedDraft {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SavedDraft>;
+      if (Array.isArray(parsed.participants) && parsed.participants.length >= 2) {
+        const items = Array.isArray(parsed.items) ? parsed.items : [];
+        const step: AppStep =
+          parsed.step === "summary" && items.length > 0
+            ? "summary"
+            : parsed.step === "receipt"
+              ? "receipt"
+              : "people";
+        return {
+          step,
+          participants: parsed.participants,
+          items,
+          tipPercent: typeof parsed.tipPercent === "number" ? parsed.tipPercent : 0,
+          paidById: typeof parsed.paidById === "string" ? parsed.paidById : null,
+          expectedTotal: typeof parsed.expectedTotal === "number" ? parsed.expectedTotal : null,
+          merchantName: typeof parsed.merchantName === "string" ? parsed.merchantName : null,
+        };
+      }
+    }
+  } catch {
+    // ignore draft errors
+  }
+  return {
+    step: "people",
+    participants: createParticipants(3),
+    items: [],
+    tipPercent: 0,
+    paidById: null,
+    expectedTotal: null,
+    merchantName: null,
+  };
+}
+
 export function App() {
   const initialSettings = useMemo(() => loadSettings(), []);
+  const initialDraft = useMemo(() => loadDraft(), []);
 
-  const [step, setStep] = useState<AppStep>("people");
+  const [step, setStep] = useState<AppStep>(initialDraft.step);
   const [platform, setPlatform] = useState<PlatformKind>("web");
   const [bridgeTheme, setBridgeTheme] = useState<"light" | "dark" | undefined>(undefined);
 
-  const [participants, setParticipants] = useState<Participant[]>(() => createParticipants(3));
-  const [items, setItems] = useState<ReceiptItem[]>([]);
-  const [tipPercent, setTipPercent] = useState<number>(0);
+  const [participants, setParticipants] = useState<Participant[]>(initialDraft.participants);
+  const [items, setItems] = useState<ReceiptItem[]>(initialDraft.items);
+  const [tipPercent, setTipPercent] = useState<number>(initialDraft.tipPercent);
+  const [paidById, setPaidById] = useState<string | null>(initialDraft.paidById);
+  const [expectedTotal, setExpectedTotal] = useState<number | null>(initialDraft.expectedTotal);
+  const [merchantName, setMerchantName] = useState<string | null>(initialDraft.merchantName);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [ocrMode, setOcrMode] = useState<OcrMode>(initialSettings.ocrMode);
@@ -98,6 +151,24 @@ export function App() {
     }
   }, [ocrMode, userApiKey, geminiModel, theme]);
 
+  // Автосохранение черновика (чтобы при сворачивании мини-аппа ничего не потерялось)
+  useEffect(() => {
+    try {
+      const payload: SavedDraft = {
+        step,
+        participants,
+        items,
+        tipPercent,
+        paidById,
+        expectedTotal,
+        merchantName,
+      };
+      localStorage.setItem(DRAFT_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore
+    }
+  }, [step, participants, items, tipPercent, paidById, expectedTotal, merchantName]);
+
   // Синхронизация светлой/тёмной темы
   useEffect(() => {
     const prefersDark =
@@ -127,6 +198,10 @@ export function App() {
       const nextAll = merged.map((p) => p.id);
       const nextValidSet = new Set(nextAll);
 
+      setPaidById((currentPayer) =>
+        currentPayer && nextValidSet.has(currentPayer) ? currentPayer : null,
+      );
+
       setItems((prevItems) =>
         prevItems.map((item) => {
           const wasAll =
@@ -155,7 +230,15 @@ export function App() {
   const handleResetAll = () => {
     setItems([]);
     setTipPercent(0);
+    setPaidById(null);
+    setExpectedTotal(null);
+    setMerchantName(null);
     setStep("people");
+    try {
+      localStorage.removeItem(DRAFT_KEY);
+    } catch {
+      // ignore
+    }
   };
 
   const splitResult = useMemo(
@@ -255,12 +338,18 @@ export function App() {
             participants={participants}
             items={items}
             tipPercent={tipPercent}
+            expectedTotal={expectedTotal}
+            merchantName={merchantName}
             ocrMode={ocrMode}
             geminiConfiguredOnServer={geminiConfiguredOnServer}
             userApiKey={userApiKey}
             geminiModel={geminiModel}
             onSetItems={setItems}
             onSetTipPercent={setTipPercent}
+            onSetReceiptMeta={({ expectedTotal: nextTotal, merchantName: nextMerchant }) => {
+              setExpectedTotal(nextTotal);
+              setMerchantName(nextMerchant);
+            }}
             onGoSummary={() => setStep("summary")}
             onOpenSettings={() => setSettingsOpen(true)}
           />
@@ -270,6 +359,8 @@ export function App() {
           <SummaryStep
             result={splitResult}
             tipPercent={tipPercent}
+            paidById={paidById}
+            onSelectPayer={setPaidById}
             onEditReceipt={() => setStep("receipt")}
             onResetAll={handleResetAll}
           />

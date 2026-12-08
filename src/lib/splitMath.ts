@@ -2,6 +2,7 @@ import type {
   Participant,
   ParticipantSummary,
   ReceiptItem,
+  SettlementTransfer,
   SplitCalculationResult,
 } from "../types";
 
@@ -190,20 +191,53 @@ export interface ParsedReceiptDraftItem {
   totalPrice: number;
 }
 
+export interface ParsedReceiptDetails {
+  items: ParsedReceiptDraftItem[];
+  receiptTotal: number | null;
+}
+
+const RECEIPT_TOTAL_LINE_RE = new RegExp(
+  String.raw`^(?:итого|всего\s+к\s+оплате|к\s+оплате|total|grand\s+total)(?:\s*[:=]\s*|\s+)(?:=\s*)?(${MONEY_RE_STR})\s*(?:₽|руб\.?|р\.?|eur|usd|\$)?$`,
+  "i",
+);
+
+const RECEIPT_TOTAL_HEADER_RE = /^(?:итого|всего\s+к\s+оплате|к\s+оплате|total|grand\s+total)\s*:?$/i;
+
+const STANDALONE_MONEY_RE = new RegExp(
+  String.raw`^=?\s*(${MONEY_RE_STR})\s*(?:₽|руб\.?|р\.?)?$`,
+  "i",
+);
+
 /**
- * Умный парсер текста чека (подходит для результатов Tesseract OCR и копипаста из банка/ОФД).
+ * Извлекает позиции и итоговую сумму из текста чека (OCR или копипаст ОФД).
  */
-export function parseReceiptText(rawText: string): ParsedReceiptDraftItem[] {
+export function parseReceiptDetailed(rawText: string): ParsedReceiptDetails {
   const lines = rawText
     .split(/\r?\n/)
     .map((l) => l.replace(/\s+/g, " ").trim())
     .filter((l) => l.length >= 2);
 
   const results: ParsedReceiptDraftItem[] = [];
+  let receiptTotal: number | null = null;
   let inFooter = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+
+    // Ищем сумму ИТОГО / TOTAL (на той же строке или на следующей)
+    if (receiptTotal === null) {
+      const sameLineTotal = line.match(RECEIPT_TOTAL_LINE_RE);
+      if (sameLineTotal) {
+        const val = parseNum(sameLineTotal[1]);
+        if (val > 0 && val < 5_000_000) receiptTotal = val;
+      } else if (RECEIPT_TOTAL_HEADER_RE.test(line) && lines[i + 1]) {
+        const nextMoney = lines[i + 1].match(STANDALONE_MONEY_RE);
+        if (nextMoney) {
+          const val = parseNum(nextMoney[1]);
+          if (val > 0 && val < 5_000_000) receiptTotal = val;
+        }
+      }
+    }
 
     // После "ИТОГО" / "TOTAL" в кассовых чеках идут только оплаты/налоги/ФН/ФД
     if (FOOTER_START_RE.test(line)) {
@@ -284,7 +318,28 @@ export function parseReceiptText(rawText: string): ParsedReceiptDraftItem[] {
     }
   }
 
-  return results;
+  return { items: results, receiptTotal };
+}
+
+export function parseReceiptText(rawText: string): ParsedReceiptDraftItem[] {
+  return parseReceiptDetailed(rawText).items;
+}
+
+export function calculateTransfers(
+  summaries: ParticipantSummary[],
+  payerId: string | null,
+): SettlementTransfer[] {
+  if (!payerId) return [];
+  const payer = summaries.find((s) => s.participant.id === payerId)?.participant;
+  if (!payer) return [];
+
+  return summaries
+    .filter((s) => s.participant.id !== payer.id && s.total > 0)
+    .map((s) => ({
+      from: s.participant,
+      to: payer,
+      amount: s.total,
+    }));
 }
 
 function isValidItemName(name: string): boolean {
@@ -309,6 +364,7 @@ export function formatSummaryMessage(
   result: SplitCalculationResult,
   tipPercent: number,
   includeDetails = true,
+  payerId: string | null = null,
 ): string {
   const lines: string[] = [
     "🧾 Расчёт чека «По-чесноку»",
@@ -317,6 +373,16 @@ export function formatSummaryMessage(
     }`,
     "",
   ];
+
+  const transfers = calculateTransfers(result.summaries, payerId);
+  if (transfers.length > 0) {
+    const payerName = getParticipantLabel(transfers[0].to);
+    lines.push(`💸 Переводы (оплатил: ${payerName}):`);
+    for (const tr of transfers) {
+      lines.push(`• ${getParticipantLabel(tr.from)} → ${payerName}: ${formatMoney(tr.amount)}`);
+    }
+    lines.push("");
+  }
 
   for (const s of result.summaries) {
     const label = getParticipantLabel(s.participant);
@@ -333,6 +399,8 @@ export function formatSummaryMessage(
 
   return lines.join("\n");
 }
+
+export const DEMO_RECEIPT_TOTAL = 4660;
 
 export const DEMO_RECEIPT_ITEMS: ParsedReceiptDraftItem[] = [
   { name: "Пицца Пепперони 35см", quantity: 1, unitPrice: 890, totalPrice: 890 },
